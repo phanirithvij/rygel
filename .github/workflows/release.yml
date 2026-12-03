@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   package:
@@ -43,13 +45,15 @@ jobs:
         run: command -v podman >/dev/null || { sudo apt-get update && sudo apt-get install -y podman; }
 
       - name: Build
+        id: build
         run: |
           TAG="${{ inputs.tag }}"
           [[ "$TAG" == */* ]] || { echo "Error: expected <project>/<version>, got '$TAG'" >&2; exit 1; }
           PROJECT="${TAG%%/*}"
           case "${{ matrix.kind }}" in
-            source) SCRIPT="src/$PROJECT/dist/source/source.sh" ;;
-            *) SCRIPT="src/$PROJECT/dist/${{ matrix.kind }}/$PROJECT.sh" ;;
+            source) SCRIPT="src/$PROJECT/dist/source/source.sh"; FILES="bin/Packages/*_src.tar.*" ;;
+            debian) SCRIPT="src/$PROJECT/dist/debian/$PROJECT.sh"; FILES="bin/Packages/*.deb" ;;
+            rpm) SCRIPT="src/$PROJECT/dist/rpm/$PROJECT.sh"; FILES="bin/Packages/*.rpm" ;;
           esac
           [ -f "$SCRIPT" ] || [ "${{ matrix.kind }}" = "source" ] || SCRIPT="src/$PROJECT/dist/linux/${{ matrix.kind }}.sh"
           if [ ! -f "$SCRIPT" ]; then
@@ -62,6 +66,7 @@ jobs:
           else
             script -qefc "bash $SCRIPT" /dev/null
           fi
+          echo "files=$FILES" >> "$GITHUB_OUTPUT"
 
       - name: Build from source tarball
         if: matrix.kind == 'source'
@@ -73,14 +78,17 @@ jobs:
           ./bootstrap.sh
           ./felix -s -pFast
 
+      - name: Attest
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.build.outputs.files }}
 
       - name: Upload
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          case "${{ matrix.kind }}" in
-            source) files=(bin/Packages/*_src.tar.*) ;;
-            debian) files=(bin/Packages/*.deb) ;;
-            rpm) files=(bin/Packages/*.rpm) ;;
-          esac
-          gh release upload "${{ inputs.tag }}" "${files[@]}" --clobber
+          TAG="${{ inputs.tag }}"
+          BUNDLE="bin/Packages/${TAG//\//_}_${{ matrix.kind }}.sigstore.json"
+          cp "${{ steps.attest.outputs.bundle-path }}" "$BUNDLE"
+          gh release upload "$TAG" ${{ steps.build.outputs.files }} "$BUNDLE" --clobber
