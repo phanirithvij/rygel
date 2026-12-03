@@ -1,0 +1,62 @@
+name: Build source tarballs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag (e.g. goupile/3.12.10)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  source-tarball:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release view "${{ inputs.tag }}" -R "${{ github.repository }}"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Install dependencies
+        if: startsWith(inputs.tag, 'meestic/') || startsWith(inputs.tag, 'tytools/')
+        run: |
+          sudo apt-get update
+          if [[ "${{ inputs.tag }}" == tytools/* ]]; then
+            sudo apt-get install -y libudev-dev qt6-base-dev qt6-base-dev-tools qt6-svg-dev
+          else
+            sudo apt-get install -y libudev-dev
+          fi
+
+      - name: Build
+        run: |
+          TAG="${{ inputs.tag }}"
+          [[ "$TAG" == */* ]] || { echo "Error: expected <project>/<version>, got '$TAG'" >&2; exit 1; }
+          SCRIPT="src/${TAG%%/*}/dist/source/source.sh"
+          if [ ! -f "$SCRIPT" ]; then
+            supported=$(printf '%s\n' src/*/dist/source/source.sh | cut -d/ -f2 | tr '\n' ' ')
+            echo "Error: $SCRIPT not found (supported: ${supported% })" >&2
+            exit 1
+          fi
+          bash "$SCRIPT"
+
+      - name: Build from source tarball
+        if: matrix.kind == 'source'
+        run: |
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          tar -xf bin/Packages/*_src.tar.xz -C "$TMP"
+          cd "$TMP"/*
+          ./bootstrap.sh
+          ./felix -s -pFast
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ inputs.tag }}" bin/Packages/*_src.tar.* --clobber
